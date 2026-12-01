@@ -32,6 +32,12 @@ export const PLAYER = {
   starveDamage: 2,
   /** Health regained per second beside a lit campfire. */
   fireHeal: 3,
+  /** The stone spear: longer reach, harder knockback, faster recovery. */
+  spearRange: 96,
+  spearKnockback: 48,
+  spearCooldown: 0.3,
+  /** Extra light radius while a torch is lit. */
+  torchLight: 90,
 };
 
 export const WOLF = {
@@ -47,6 +53,17 @@ export const WOLF = {
   /** Wolves on the field at once: 2 plus one per day survived, capped. */
   baseCap: 2,
   maxCap: 7,
+  /** Telegraph (crouch, eye glint, snarl) before a committed lunge. */
+  telegraphTime: 0.35,
+  /** Still, punishable window after a lunge misses. */
+  recoverTime: 0.7,
+  /** How long an axe hit stuns a wolf. */
+  stunTime: 0.45,
+  /** The Alpha: bigger, tougher, amber-eyed, hunts every third night. */
+  alphaHp: 70,
+  alphaRadius: 19,
+  alphaLungeSpeed: 260,
+  alphaMeat: 4,
 };
 
 export const RESOURCE = {
@@ -58,16 +75,38 @@ export const RESOURCE = {
 };
 
 export const BUILD = {
-  fire: { wood: 3, stone: 2, fuel: 100, fuelDrainNight: 1.2, fuelDrainDay: 0.3, refuelWood: 1, refuelFuel: 40, warmth: 210, light: 260 },
+  fire: { wood: 3, stone: 2, fuel: 100, fuelDrainNight: 1.2, fuelDrainDay: 0.3, refuelWood: 1, refuelFuel: 40, warmth: 210, light: 260, rainDrain: 1.5 },
   wall: { wood: 4, hp: 60, radius: 24 },
+  /** Stone spear: a mid-game craft, longer reach than the axe. */
+  spear: { wood: 2, stone: 1 },
+  /** Handheld torch: portable light that burns down over time. */
+  torch: { wood: 1, berry: 1, fuel: 100, drain: 1.0 },
+  /** Wooden spike trap: hurts and slows a wolf that steps on it. */
+  trap: { wood: 2, hp: 3, damage: 10, slow: 0.8 },
+  /** Repairing a damaged wall costs 1 wood. */
+  repair: { wood: 1 },
 };
 
 export const FOOD = {
   berry: { hunger: 25, health: 0 },
   meat: { hunger: 45, health: 5 },
+  /** Roasted meat (cook raw meat at a lit fire): a proper meal. */
+  roast: { hunger: 70, health: 15 },
 };
 
 export const SCORE = { day: 100, wolf: 10, craft: 5, gather: 1 };
+
+/** Punchy combat feel: brief freezes when a wolf dies or the keeper is hurt. */
+export const FX = {
+  hitstopKill: 0.06,
+  hitstopHurt: 0.09,
+};
+
+/** One-shot presses stay live this long, so a press just before a cooldown ends still lands. */
+export const INPUT_BUFFER_MS = 120;
+
+/** After game over, restarts are ignored for this long, so mashing Space cannot skip the score screen. */
+export const OVER_LOCKOUT_MS = 1200;
 
 export const PALETTE = {
   backdrop: '#0d0f14',
@@ -92,6 +131,7 @@ export const PALETTE = {
   wolf: '#7a7f8a',
   wolfDark: '#565b66',
   wolfEye: '#ffd23c',
+  alphaEye: '#ff9a3c',
   fire: '#ff6a1a',
   fireCore: '#ffd23c',
   panel: 'rgba(24, 18, 12, 0.78)',
@@ -112,3 +152,6 @@ export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
 
 /** Where the best score is kept between visits (this browser only). */
 export const BEST_KEY = 'emberwood.best';
+/** Best days survived and most wolves killed, kept beside the best score. */
+export const BEST_DAYS_KEY = 'emberwood.bestDays';
+export const BEST_WOLVES_KEY = 'emberwood.bestWolves';

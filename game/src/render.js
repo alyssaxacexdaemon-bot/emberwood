@@ -4,7 +4,12 @@
 // painted over the world, with holes cut where the keeper and the campfires
 // shine. The HUD is drawn in the same wood-and-ember art as the world, so
 // the judge can read the whole game at a glance.
-import { BUILD, DAY_LENGTH, DAYLIGHT_END, FONT, NIGHT_END, NIGHT_START, PALETTE, VIEW, WOLF, WORLD } from './config.js';
+//
+// v3: the renderer blends between fixed steps (alpha), shakes and flashes on
+// impacts, paints a warm additive glow around flames, shows wolf eyes above
+// the darkness, and draws a sun-dusk-moon dial, recipe highlights, a
+// placement ghost and a low-health edge pulse on the HUD.
+import { BUILD, DAY_LENGTH, DAYLIGHT_END, FONT, NIGHT_END, NIGHT_START, PALETTE, PLAYER, VIEW, WOLF, WORLD } from './config.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -34,6 +39,34 @@ export function createRenderer(canvas) {
   const view = { scale: 1, x: 0, y: 0 };
   const camera = { x: 0, y: 0 };
   const fonts = new Map();
+  // Visual-only state: camera shake, full-screen flash, HUD pop, dawn wash.
+  let trauma = 0;
+  let flashColor = null;
+  let flashLife = 0;
+  let popTimer = 0;
+  let dawnTimer = 0;
+  let lastScreen = null;
+  let panelAlpha = 1;
+  // The grass grain is painted once onto a small canvas and tiled, instead
+  // of scattering speckles from scratch every frame.
+  const grassCanvas = document.createElement('canvas');
+  grassCanvas.width = 256;
+  grassCanvas.height = 256;
+  const grass = grassCanvas.getContext('2d');
+  grass.fillStyle = PALETTE.ground;
+  grass.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 46; i += 1) {
+    const h = hash(i, 5);
+    grass.fillStyle = h < 0.5 ? PALETTE.groundDark : PALETTE.groundLight;
+    grass.fillRect(8 + hash(i, 1) * 230, 10 + hash(i, 2) * 226, 14, 9);
+  }
+  for (let i = 0; i < 4; i += 1) {
+    grass.fillStyle = PALETTE.dirt;
+    grass.beginPath();
+    grass.arc(20 + hash(i, 9) * 216, 20 + hash(i, 8) * 216, 7, 0, Math.PI * 2);
+    grass.fill();
+  }
+  const grassPattern = context.createPattern(grassCanvas, 'repeat');
 
   function resize() {
     const ratio = window.devicePixelRatio || 1;
@@ -72,33 +105,20 @@ export function createRenderer(canvas) {
   }
 
   function drawGround() {
-    context.fillStyle = PALETTE.ground;
+    context.fillStyle = grassPattern;
     context.fillRect(camera.x, camera.y, VIEW.width, VIEW.height);
-    const step = 46;
-    const x0 = Math.max(0, Math.floor(camera.x / step) * step);
-    const y0 = Math.max(0, Math.floor(camera.y / step) * step);
-    for (let gx = x0; gx < camera.x + VIEW.width + step; gx += step) {
-      for (let gy = y0; gy < camera.y + VIEW.height + step; gy += step) {
-        const h = hash(gx, gy);
-        if (h < 0.45) {
-          context.fillStyle = h < 0.22 ? PALETTE.groundDark : PALETTE.groundLight;
-          context.fillRect(gx + 8 + h * 20, gy + 10 + h * 16, 14, 9);
-        } else if (h > 0.92) {
-          context.fillStyle = PALETTE.dirt;
-          context.beginPath();
-          context.arc(gx + 23, gy + 23, 7, 0, Math.PI * 2);
-          context.fill();
-        }
-      }
-    }
     // The world's edge: a dark tree line hems the keeper in.
     context.strokeStyle = PALETTE.canopy;
     context.lineWidth = 26;
     context.strokeRect(13, 13, WORLD.width - 26, WORLD.height - 26);
   }
 
-  function drawTree(resource, time) {
-    const sway = Math.sin(time * 0.7 + resource.seed * 9) * 3;
+  function drawTree(resource, time, rain) {
+    const sway = Math.sin(time * 0.7 + resource.seed * 9) * (3 + rain * 5);
+    context.fillStyle = 'rgba(0,0,0,0.2)';
+    context.beginPath();
+    context.ellipse(resource.x, resource.y + 10, 24, 7, 0, 0, Math.PI * 2);
+    context.fill();
     context.fillStyle = PALETTE.trunk;
     context.fillRect(resource.x - 5, resource.y - 6, 10, 26);
     context.fillStyle = PALETTE.trunkDark;
@@ -129,6 +149,10 @@ export function createRenderer(canvas) {
   }
 
   function drawRock(resource) {
+    context.fillStyle = 'rgba(0,0,0,0.2)';
+    context.beginPath();
+    context.ellipse(resource.x, resource.y + 8, resource.radius, 5, 0, 0, Math.PI * 2);
+    context.fill();
     context.fillStyle = PALETTE.rockDark;
     context.beginPath();
     context.arc(resource.x, resource.y + 3, resource.radius, 0, Math.PI * 2);
@@ -144,6 +168,10 @@ export function createRenderer(canvas) {
   }
 
   function drawBush(resource) {
+    context.fillStyle = 'rgba(0,0,0,0.2)';
+    context.beginPath();
+    context.ellipse(resource.x, resource.y + 8, 18, 5, 0, 0, Math.PI * 2);
+    context.fill();
     context.fillStyle = PALETTE.bush;
     context.beginPath();
     context.arc(resource.x - 9, resource.y, 11, 0, Math.PI * 2);
@@ -223,88 +251,158 @@ export function createRenderer(canvas) {
     }
   }
 
-  function drawWolf(wolf, time) {
-    const bob = Math.sin(time * 8 + wolf.seed * 10) * 1.5;
+  function drawTrap(building) {
+    context.fillStyle = 'rgba(0,0,0,0.2)';
+    context.beginPath();
+    context.ellipse(building.x, building.y + 6, 20, 5, 0, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = PALETTE.trunkDark;
+    for (let i = -1; i <= 1; i += 1) {
+      const x = building.x + i * 13;
+      context.beginPath();
+      context.moveTo(x - 5, building.y + 8);
+      context.lineTo(x, building.y - 12);
+      context.lineTo(x + 5, building.y + 8);
+      context.closePath();
+      context.fill();
+    }
+    if (building.hp < BUILD.trap.hp) {
+      context.fillStyle = PALETTE.healthBack;
+      context.fillRect(building.x - 14, building.y + 12, 28, 4);
+      context.fillStyle = PALETTE.health;
+      context.fillRect(building.x - 14, building.y + 12, 28 * (building.hp / BUILD.trap.hp), 4);
+    }
+  }
+
+  function drawWolf(wolf, time, x, y) {
+    const wx = x === undefined ? wolf.x : x;
+    const wy = y === undefined ? wolf.y : y;
+    const s = wolf.radius / WOLF.radius;
+    const crouch = wolf.mode === 'telegraph' ? 0.72 : 1;
+    const bob = wolf.mode === 'telegraph' ? 0 : Math.sin(time * 8 + wolf.seed * 10) * 1.5;
     context.fillStyle = 'rgba(0,0,0,0.25)';
     context.beginPath();
-    context.ellipse(wolf.x, wolf.y + 12, 18, 5, 0, 0, Math.PI * 2);
+    context.ellipse(wx, wy + 12 * s, 18 * s, 5 * s, 0, 0, Math.PI * 2);
     context.fill();
-    context.fillStyle = wolf.mode === 'circle' ? PALETTE.wolfDark : PALETTE.wolf;
+    context.fillStyle = wolf.flash > 0 ? '#f5f0e0' : (wolf.mode === 'circle' ? PALETTE.wolfDark : PALETTE.wolf);
     context.beginPath();
-    context.ellipse(wolf.x, wolf.y + bob, 20, 11, 0, 0, Math.PI * 2);
+    context.ellipse(wx, wy + bob, 20 * s, 11 * s * crouch, 0, 0, Math.PI * 2);
     context.fill();
-    const headX = wolf.x + 18;
+    const headX = wx + 18 * s;
     context.beginPath();
-    context.arc(headX, wolf.y - 4 + bob, 9, 0, Math.PI * 2);
+    context.arc(headX, wy - 4 * s + bob, 9 * s, 0, Math.PI * 2);
     context.fill();
     context.beginPath();
-    context.moveTo(headX - 6, wolf.y - 10 + bob);
-    context.lineTo(headX - 3, wolf.y - 18 + bob);
-    context.lineTo(headX, wolf.y - 10 + bob);
-    context.moveTo(headX + 4, wolf.y - 10 + bob);
-    context.lineTo(headX + 7, wolf.y - 18 + bob);
-    context.lineTo(headX + 9, wolf.y - 9 + bob);
+    context.moveTo(headX - 6 * s, wy - 10 * s + bob);
+    context.lineTo(headX - 3 * s, wy - 18 * s + bob);
+    context.lineTo(headX, wy - 10 * s + bob);
+    context.moveTo(headX + 4 * s, wy - 10 * s + bob);
+    context.lineTo(headX + 7 * s, wy - 18 * s + bob);
+    context.lineTo(headX + 9 * s, wy - 9 * s + bob);
     context.closePath();
     context.fill();
     context.strokeStyle = PALETTE.wolfDark;
     context.lineWidth = 4;
     context.beginPath();
-    context.moveTo(wolf.x - 18, wolf.y + bob);
-    context.lineTo(wolf.x - 30, wolf.y - 6 + bob);
+    context.moveTo(wx - 18 * s, wy + bob);
+    context.lineTo(wx - 30 * s, wy - 6 * s + bob);
     context.stroke();
-    context.fillStyle = PALETTE.wolfEye;
+    const eyeColor = wolf.alpha ? PALETTE.alphaEye : PALETTE.wolfEye;
+    const eyeSize = wolf.mode === 'telegraph' ? 3.4 * s : 1.8 * s;
+    context.fillStyle = eyeColor;
     context.beginPath();
-    context.arc(headX + 3, wolf.y - 6 + bob, 1.8, 0, Math.PI * 2);
+    context.arc(headX + 3 * s, wy - 6 * s + bob, eyeSize, 0, Math.PI * 2);
     context.fill();
-    if (wolf.hp < WOLF.hp) {
+    if (wolf.mode === 'telegraph') {
+      context.fillStyle = '#ffffff';
+      context.beginPath();
+      context.arc(headX + 3 * s, wy - 6 * s + bob, 1.2 * s, 0, Math.PI * 2);
+      context.fill();
+    }
+    if (wolf.hp < wolf.maxHp) {
       context.fillStyle = PALETTE.healthBack;
-      context.fillRect(wolf.x - 14, wolf.y - 26, 28, 4);
+      context.fillRect(wx - 14 * s, wy - 26 * s, 28 * s, 4);
       context.fillStyle = PALETTE.health;
-      context.fillRect(wolf.x - 14, wolf.y - 26, 28 * (wolf.hp / WOLF.hp), 4);
+      context.fillRect(wx - 14 * s, wy - 26 * s, 28 * s * (wolf.hp / wolf.maxHp), 4);
     }
   }
 
-  function drawPlayer(player, time) {
+  function drawPlayer(player, time, x, y) {
+    const px = x === undefined ? player.x : x;
+    const py = y === undefined ? player.y : y;
     const blink = player.invulnerable > 0 && Math.floor(player.invulnerable * 10) % 2 === 0;
     // Every part of the keeper scales with the collision radius, so the
     // drawn character always matches the body the rules use.
     const s = player.radius / 16;
     context.fillStyle = 'rgba(0,0,0,0.3)';
     context.beginPath();
-    context.ellipse(player.x, player.y + 14 * s, 15 * s, 5 * s, 0, 0, Math.PI * 2);
+    context.ellipse(px, py + 14 * s, 15 * s, 5 * s, 0, 0, Math.PI * 2);
     context.fill();
     if (blink) return;
     const bob = player.moving ? Math.sin(time * 12) * 2 : 0;
     // Cloak: a warm amber body with a hood.
     context.fillStyle = PALETTE.player;
     context.beginPath();
-    context.arc(player.x, player.y + bob, 15 * s, 0, Math.PI * 2);
+    context.arc(px, py + bob, 15 * s, 0, Math.PI * 2);
     context.fill();
     context.fillStyle = PALETTE.playerDark;
     context.beginPath();
-    context.arc(player.x, player.y - 4 * s + bob, 9 * s, 0, Math.PI * 2);
+    context.arc(px, py - 4 * s + bob, 9 * s, 0, Math.PI * 2);
     context.fill();
     context.fillStyle = '#e8b98a';
     context.beginPath();
-    context.arc(player.x + Math.cos(player.facing) * 4 * s, player.y - 4 * s + bob + Math.sin(player.facing) * 4 * s, 4.5 * s, 0, Math.PI * 2);
+    context.arc(px + Math.cos(player.facing) * 4 * s, py - 4 * s + bob + Math.sin(player.facing) * 4 * s, 4.5 * s, 0, Math.PI * 2);
     context.fill();
-    // The axe, carried at the facing angle; it sweeps wide while swinging.
-    const swingArc = player.swing > 0 ? (0.28 - player.swing) / 0.28 : 0;
-    const axeAngle = player.facing + (player.swing > 0 ? -1.1 + swingArc * 2.2 : 0.5);
-    const handX = player.x + Math.cos(player.facing) * 14 * s;
-    const handY = player.y + bob + Math.sin(player.facing) * 14 * s;
-    const headX = handX + Math.cos(axeAngle) * 22 * s;
-    const headY = handY + Math.sin(axeAngle) * 22 * s;
-    context.strokeStyle = '#7a5a34';
-    context.lineWidth = 3;
-    context.beginPath();
-    context.moveTo(handX, handY);
-    context.lineTo(headX, headY);
-    context.stroke();
-    context.fillStyle = PALETTE.axe;
-    context.beginPath();
-    context.arc(headX, headY, 6 * s, 0, Math.PI * 2);
-    context.fill();
+    const handX = px + Math.cos(player.facing) * 14 * s;
+    const handY = py + bob + Math.sin(player.facing) * 14 * s;
+    if (player.weapon === 'spear') {
+      // A long stone spear, held at the facing angle.
+      const tipX = handX + Math.cos(player.facing) * 34 * s;
+      const tipY = handY + Math.sin(player.facing) * 34 * s;
+      context.strokeStyle = '#7a5a34';
+      context.lineWidth = 3;
+      context.beginPath();
+      context.moveTo(handX - Math.cos(player.facing) * 10 * s, handY - Math.sin(player.facing) * 10 * s);
+      context.lineTo(tipX, tipY);
+      context.stroke();
+      context.fillStyle = PALETTE.axe;
+      context.beginPath();
+      context.moveTo(tipX + Math.cos(player.facing) * 10 * s, tipY + Math.sin(player.facing) * 10 * s);
+      context.lineTo(tipX + Math.cos(player.facing + 2.6) * 6 * s, tipY + Math.sin(player.facing + 2.6) * 6 * s);
+      context.lineTo(tipX + Math.cos(player.facing - 2.6) * 6 * s, tipY + Math.sin(player.facing - 2.6) * 6 * s);
+      context.closePath();
+      context.fill();
+    } else {
+      // The axe, carried at the facing angle; it sweeps wide while swinging.
+      const swingArc = player.swing > 0 ? (0.28 - player.swing) / 0.28 : 0;
+      const axeAngle = player.facing + (player.swing > 0 ? -1.1 + swingArc * 2.2 : 0.5);
+      const headX = handX + Math.cos(axeAngle) * 22 * s;
+      const headY = handY + Math.sin(axeAngle) * 22 * s;
+      context.strokeStyle = '#7a5a34';
+      context.lineWidth = 3;
+      context.beginPath();
+      context.moveTo(handX, handY);
+      context.lineTo(headX, headY);
+      context.stroke();
+      context.fillStyle = PALETTE.axe;
+      context.beginPath();
+      context.arc(headX, headY, 6 * s, 0, Math.PI * 2);
+      context.fill();
+    }
+    if (player.torch > 0) {
+      // A lit torch in the other hand: a small flame and a warm dot.
+      const torchX = px + Math.cos(player.facing + Math.PI / 2) * 14 * s;
+      const torchY = py + bob + Math.sin(player.facing + Math.PI / 2) * 14 * s;
+      const flick = 1 + Math.sin(time * 11 + px) * 0.15;
+      context.fillStyle = PALETTE.fire;
+      context.beginPath();
+      context.arc(torchX, torchY - 8 * s * flick, 5 * s, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = PALETTE.fireCore;
+      context.beginPath();
+      context.arc(torchX, torchY - 8 * s * flick, 2.5 * s, 0, Math.PI * 2);
+      context.fill();
+    }
   }
 
   function drawParticles(state) {
@@ -323,7 +421,7 @@ export function createRenderer(canvas) {
     context.globalAlpha = 1;
   }
 
-  function drawLighting(state) {
+  function drawLighting(state, time) {
     const bright = brightness(state.clock);
     const darkness = (1 - bright) * 0.78;
     light.setTransform(1, 0, 0, 1, 0, 0);
@@ -333,18 +431,22 @@ export function createRenderer(canvas) {
       light.fillRect(0, 0, lightCanvas.width, lightCanvas.height);
       light.globalCompositeOperation = 'destination-out';
       const playerSpot = worldToScreen(state.player.x, state.player.y);
-      let gradient = light.createRadialGradient(playerSpot.x, playerSpot.y, 20, playerSpot.x, playerSpot.y, 210 * view.scale);
+      const torchBonus = state.player.torch > 0 ? PLAYER.torchLight * (0.5 + 0.5 * (state.player.torch / 100)) : 0;
+      const playerRadius = (210 + torchBonus) * view.scale;
+      let gradient = light.createRadialGradient(playerSpot.x, playerSpot.y, 20, playerSpot.x, playerSpot.y, playerRadius);
       gradient.addColorStop(0, 'rgba(0,0,0,1)');
       gradient.addColorStop(0.7, 'rgba(0,0,0,0.85)');
       gradient.addColorStop(1, 'rgba(0,0,0,0)');
       light.fillStyle = gradient;
       light.beginPath();
-      light.arc(playerSpot.x, playerSpot.y, 210 * view.scale, 0, Math.PI * 2);
+      light.arc(playerSpot.x, playerSpot.y, playerRadius, 0, Math.PI * 2);
       light.fill();
       for (const building of state.buildings) {
         if (building.kind !== 'fire' || building.fuel <= 0) continue;
         const spot = worldToScreen(building.x, building.y);
-        const radius = (190 + Math.min(90, building.fuel)) * view.scale;
+        const flicker = 1 + 0.06 * Math.sin(time * 9 + building.x) + 0.04 * Math.sin(time * 17 + building.y);
+        // The light shrinks as the fuel runs down.
+        const radius = BUILD.fire.light * (0.55 + 0.45 * (building.fuel / BUILD.fire.fuel)) * flicker * view.scale;
         gradient = light.createRadialGradient(spot.x, spot.y, 10, spot.x, spot.y, radius);
         gradient.addColorStop(0, 'rgba(0,0,0,1)');
         gradient.addColorStop(0.6, 'rgba(0,0,0,0.9)');
@@ -357,6 +459,23 @@ export function createRenderer(canvas) {
       light.globalCompositeOperation = 'source-over';
       context.setTransform(1, 0, 0, 1, 0, 0);
       context.drawImage(lightCanvas, 0, 0);
+      // A warm additive glow around each active flame, after the darkness.
+      context.globalCompositeOperation = 'lighter';
+      for (const building of state.buildings) {
+        if (building.kind !== 'fire' || building.fuel <= 0) continue;
+        const spot = worldToScreen(building.x, building.y);
+        const flicker = 1 + 0.08 * Math.sin(time * 9 + building.x);
+        const radius = BUILD.fire.light * 0.7 * (0.55 + 0.45 * (building.fuel / BUILD.fire.fuel)) * flicker * view.scale;
+        const glow = context.createRadialGradient(spot.x, spot.y, 4, spot.x, spot.y, radius);
+        glow.addColorStop(0, 'rgba(255, 122, 26, 0.20)');
+        glow.addColorStop(0.6, 'rgba(255, 154, 60, 0.08)');
+        glow.addColorStop(1, 'rgba(255, 154, 60, 0)');
+        context.fillStyle = glow;
+        context.beginPath();
+        context.arc(spot.x, spot.y, radius, 0, Math.PI * 2);
+        context.fill();
+      }
+      context.globalCompositeOperation = 'source-over';
     }
     // Dusk washes the world orange for a few seconds.
     if (state.clock >= DAYLIGHT_END && state.clock < NIGHT_START) {
@@ -367,8 +486,44 @@ export function createRenderer(canvas) {
     }
   }
 
+  /** Wolf eyes glow above the darkness, so a wolf is spotted at the edge of the light. */
+  function drawWolfEyes(state) {
+    const bright = brightness(state.clock);
+    if (bright > 0.6) return;
+    for (const wolf of state.wolves) {
+      const angle = Math.atan2(state.player.y - wolf.y, state.player.x - wolf.x);
+      const headX = wolf.x + Math.cos(angle) * 18 * (wolf.radius / WOLF.radius);
+      const headY = wolf.y + Math.sin(angle) * 4 * (wolf.radius / WOLF.radius) - 6 * (wolf.radius / WOLF.radius);
+      const spot = worldToScreen(headX, headY);
+      const eyeColor = wolf.alpha ? PALETTE.alphaEye : PALETTE.wolfEye;
+      const size = (wolf.mode === 'telegraph' ? 4 : 2.6) * (wolf.radius / WOLF.radius) * view.scale;
+      context.fillStyle = eyeColor;
+      context.beginPath();
+      context.arc(spot.x, spot.y, size, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = 'rgba(255, 210, 60, 0.25)';
+      context.beginPath();
+      context.arc(spot.x, spot.y, size * 2.2, 0, Math.PI * 2);
+      context.fill();
+    }
+  }
+
   function drawRainAndFireflies(state) {
     if (state.rain > 0.05) {
+      // Splash ripples where the rain lands.
+      context.setTransform(view.scale, 0, 0, view.scale, view.x - camera.x * view.scale, view.y - camera.y * view.scale);
+      context.strokeStyle = `rgba(180, 200, 220, ${0.3 * state.rain})`;
+      context.lineWidth = 1;
+      for (let i = 0; i < 24; i += 1) {
+        const rx = camera.x + hash(i, 13) * VIEW.width;
+        const ry = camera.y + hash(i, 17) * VIEW.height;
+        const phase = (state.clock * 0.7 + hash(i, 19)) % 1;
+        context.globalAlpha = (1 - phase) * 0.3 * state.rain;
+        context.beginPath();
+        context.arc(rx, ry, 4 + phase * 16, 0, Math.PI * 2);
+        context.stroke();
+      }
+      context.globalAlpha = 1;
       context.setTransform(1, 0, 0, 1, 0, 0);
       context.strokeStyle = PALETTE.rain;
       context.lineWidth = 1;
@@ -414,14 +569,15 @@ export function createRenderer(canvas) {
       { key: 'stone', label: 'Stone', count: state.inv.stone, color: '#9aa0aa' },
       { key: 'berry', label: 'Berry', count: state.inv.berry, color: '#e5484d' },
       { key: 'meat', label: 'Meat', count: state.inv.meat, color: '#c98f5a' },
+      { key: 'roast', label: 'Roast', count: state.inv.roast, color: '#ffb347' },
     ];
     const slotSize = 56;
     const gap = 10;
     const total = slots.length * slotSize + (slots.length - 1) * gap;
     let x = (VIEW.width - total) / 2;
-    const y = VIEW.height - slotSize - 46;
+    const y = VIEW.height - slotSize - 74;
     context.fillStyle = PALETTE.panel;
-    roundRect(x - 12, y - 12, total + 24, slotSize + 36, 10);
+    roundRect(x - 12, y - 12, total + 24, slotSize + 64, 10);
     context.fill();
     context.strokeStyle = PALETTE.panelBorder;
     context.lineWidth = 1.5;
@@ -441,19 +597,71 @@ export function createRenderer(canvas) {
         context.arc(x + 22, y + 26, 7, 0, Math.PI * 2);
         context.arc(x + 34, y + 32, 7, 0, Math.PI * 2);
         context.fill();
-      } else {
+      } else if (slot.key === 'meat') {
         context.beginPath();
         context.arc(x + 28, y + 28, 10, 0, Math.PI * 2);
         context.fill();
         context.fillRect(x + 34, y + 20, 10, 4);
+      } else {
+        // Roasted meat: a drumstick.
+        context.beginPath();
+        context.arc(x + 26, y + 30, 10, 0, Math.PI * 2);
+        context.fill();
+        context.fillRect(x + 32, y + 22, 12, 4);
+        context.beginPath();
+        context.arc(x + 44, y + 21, 3, 0, Math.PI * 2);
+        context.arc(x + 44, y + 27, 3, 0, Math.PI * 2);
+        context.fill();
       }
       text(String(slot.count), x + slotSize / 2, y + slotSize - 8, 17, PALETTE.text, 'center');
       x += slotSize + gap;
     }
-    text('1 fire  ·  2 wall  ·  3 berry  ·  4 meat', VIEW.width / 2, y + slotSize + 16, 14, PALETTE.muted, 'center');
+    // Craft hints: a recipe lights up when the keeper can afford it.
+    const inv = state.inv;
+    const nearFire = state.buildings.some((b) => b.kind === 'fire' && b.fuel > 0
+      && Math.hypot(b.x - state.player.x, b.y - state.player.y) < BUILD.fire.warmth);
+    const line1 = [
+      ['1 fire', inv.wood >= BUILD.fire.wood && inv.stone >= BUILD.fire.stone],
+      ['2 wall', inv.wood >= BUILD.wall.wood],
+      ['5 spear', state.player.weapon !== 'spear' && inv.wood >= BUILD.spear.wood && inv.stone >= BUILD.spear.stone],
+      ['6 torch', state.player.torch <= 0 && inv.wood >= BUILD.torch.wood && inv.berry >= BUILD.torch.berry],
+      ['7 trap', inv.wood >= BUILD.trap.wood],
+    ];
+    const line2 = [
+      ['C cook', nearFire && inv.meat > 0],
+      ['R repair', inv.wood >= BUILD.repair.wood],
+      ['3 berry', inv.berry > 0],
+      ['4 meat', inv.meat > 0 || inv.roast > 0],
+    ];
+    drawHintLine(line1, VIEW.width / 2, y + slotSize + 18);
+    drawHintLine(line2, VIEW.width / 2, y + slotSize + 40);
   }
 
-  function drawHud(state, best) {
+  function drawHintLine(segments, centerX, y) {
+    const sep = '  ·  ';
+    context.font = `14px ${FONT}`;
+    let total = 0;
+    for (let i = 0; i < segments.length; i += 1) {
+      total += context.measureText(segments[i][0]).width;
+      if (i < segments.length - 1) total += context.measureText(sep).width;
+    }
+    let x = centerX - total / 2;
+    context.textBaseline = 'alphabetic';
+    for (let i = 0; i < segments.length; i += 1) {
+      const [label, lit] = segments[i];
+      context.fillStyle = lit ? PALETTE.text : PALETTE.muted;
+      context.textAlign = 'left';
+      context.fillText(label, x, y);
+      x += context.measureText(label).width;
+      if (i < segments.length - 1) {
+        context.fillStyle = PALETTE.muted;
+        context.fillText(sep, x, y);
+        x += context.measureText(sep).width;
+      }
+    }
+  }
+
+  function drawHud(state, best, info) {
     context.textBaseline = 'top';
     const lowHp = state.player.hp < 30;
     const lowHunger = state.player.hunger < 25;
@@ -461,35 +669,99 @@ export function createRenderer(canvas) {
     drawBar(20, 16, 210, 13, state.player.hp / 100, lowHp ? `rgba(229,72,77,${pulse})` : PALETTE.health, PALETTE.healthBack, 'HEALTH', `${Math.max(0, Math.ceil(state.player.hp))}`);
     drawBar(20, 64, 210, 13, state.player.hunger / 100, lowHunger ? `rgba(255,154,60,${pulse})` : PALETTE.hunger, PALETTE.hungerBack, 'HUNGER', `${Math.max(0, Math.ceil(state.player.hunger))}`);
     if (lowHunger) text('Hungry — eat berries (3) or meat (4)', 20, 108, 14, `rgba(255,154,60,${pulse})`, 'left', 'top');
-    // Day and the sun's arc across the sky.
+    // The sun-dusk-moon dial: one glance shows where the 120 s day is.
     const dayLabel = `DAY ${state.day}`;
     const phase = state.isNight ? 'NIGHT' : state.clock < DAYLIGHT_END ? 'DAY' : state.clock < NIGHT_START ? 'DUSK' : 'NIGHT';
     text(dayLabel, VIEW.width / 2, 18, 26, PALETTE.text, 'center', 'top');
     text(phase, VIEW.width / 2, 48, 15, state.isNight ? '#9ab4e8' : PALETTE.muted, 'center', 'top');
-    const arcX = VIEW.width / 2;
-    const arcY = 96;
+    const dialX = VIEW.width / 2;
+    const dialY = 100;
+    const dialR = 26;
     context.strokeStyle = PALETTE.muted;
     context.lineWidth = 2;
     context.beginPath();
-    context.arc(arcX, arcY, 26, Math.PI, 0);
+    context.arc(dialX, dialY, dialR, 0, Math.PI * 2);
     context.stroke();
-    const angle = Math.PI + (state.clock / DAY_LENGTH) * Math.PI;
-    const sunX = arcX + Math.cos(angle) * 26;
-    const sunY = arcY + Math.sin(angle) * 26;
-    context.fillStyle = state.isNight ? '#e8ecf5' : PALETTE.fireCore;
+    // The marker travels clockwise around the dial once per day.
+    const dialAngle = -Math.PI / 2 + (state.clock / DAY_LENGTH) * Math.PI * 2;
+    const markerX = dialX + Math.cos(dialAngle) * dialR;
+    const markerY = dialY + Math.sin(dialAngle) * dialR;
+    context.fillStyle = state.isNight ? '#e8ecf5' : state.clock < DAYLIGHT_END ? PALETTE.fireCore : '#ff9a3c';
     context.beginPath();
-    context.arc(sunX, sunY, 8, 0, Math.PI * 2);
+    context.arc(markerX, markerY, 8, 0, Math.PI * 2);
     context.fill();
-    text(`SCORE ${state.score}`, VIEW.width - 20, 18, 24, PALETTE.text, 'right', 'top');
+    // A small sun at the top of the dial, a moon at the bottom.
+    context.fillStyle = PALETTE.fireCore;
+    context.beginPath();
+    context.arc(dialX, dialY - dialR - 12, 4, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = '#e8ecf5';
+    context.beginPath();
+    context.arc(dialX, dialY + dialR + 12, 4, 0, Math.PI * 2);
+    context.fill();
+    const scoreSize = 24 + Math.round(6 * popTimer);
+    text(`SCORE ${state.score}`, VIEW.width - 20, 18, scoreSize, PALETTE.text, 'right', 'top');
     text(`BEST ${best}`, VIEW.width - 20, 48, 15, PALETTE.muted, 'right', 'top');
+    if (info.muted) text('MUTED — M to unmute', VIEW.width - 20, 78, 14, PALETTE.muted, 'right', 'top');
+    if (state.player.torch > 0) {
+      text(`TORCH ${Math.ceil(state.player.torch)}`, VIEW.width - 20, 100, 14, PALETTE.fireCore, 'right', 'top');
+    }
     drawInventory(state);
-    text('WASD move  ·  Click / Space axe  ·  E gather  ·  P pause  ·  M mute', 20, VIEW.height - 20, 13, PALETTE.muted, 'left', 'top');
+    // On day 1, a hint that fades away the moment the keeper gathers anything.
+    if (state.day === 1 && state.stats.gathered === 0) {
+      context.globalAlpha = 0.75 + 0.25 * Math.sin(state.clock * 4);
+      text('Walk to a tree and press Space or E to chop it', VIEW.width / 2, VIEW.height - 148, 16, PALETTE.text, 'center');
+      context.globalAlpha = 1;
+    }
+    text('WASD move  ·  Space axe  ·  E gather  ·  C cook  ·  R repair  ·  P pause  ·  M mute', 20, VIEW.height - 20, 13, PALETTE.muted, 'left', 'top');
     if (state.wolves.length > 0) {
       text(`Wolves near: ${state.wolves.length}`, VIEW.width - 20, VIEW.height - 20, 14, '#ff8a7a', 'right', 'top');
+    }
+    // A red edge pulse when health or hunger is low.
+    if (lowHp || lowHunger) {
+      const edge = 0.10 + 0.08 * Math.sin(state.clock * 6);
+      context.fillStyle = `rgba(229, 72, 77, ${edge})`;
+      context.fillRect(0, 0, VIEW.width, 16);
+      context.fillRect(0, VIEW.height - 16, VIEW.width, 16);
+      context.fillRect(0, 0, 16, VIEW.height);
+      context.fillRect(VIEW.width - 16, 0, 16, VIEW.height);
+    }
+    // The placement ghost: where the next build would land, green if it fits, red if blocked.
+    const ghost = state.ghost;
+    if (ghost !== undefined && ghost !== null) {
+      const affordable = ghost.kind === 'fire'
+        ? state.inv.wood >= BUILD.fire.wood && state.inv.stone >= BUILD.fire.stone
+        : ghost.kind === 'trap'
+          ? state.inv.wood >= BUILD.trap.wood
+          : state.inv.wood >= BUILD.wall.wood;
+      if (affordable) {
+        context.globalAlpha = 0.55;
+        context.strokeStyle = ghost.valid ? '#78ff78' : '#ff5050';
+        context.lineWidth = 2;
+        if (ghost.kind === 'fire') {
+          context.beginPath();
+          context.arc(ghost.x, ghost.y, 16, 0, Math.PI * 2);
+          context.stroke();
+        } else if (ghost.kind === 'trap') {
+          context.beginPath();
+          context.moveTo(ghost.x - 18, ghost.y + 8);
+          context.lineTo(ghost.x - 18, ghost.y - 10);
+          context.moveTo(ghost.x, ghost.y + 8);
+          context.lineTo(ghost.x, ghost.y - 10);
+          context.moveTo(ghost.x + 18, ghost.y + 8);
+          context.lineTo(ghost.x + 18, ghost.y - 10);
+          context.stroke();
+        } else {
+          context.strokeRect(ghost.x - 22, ghost.y - 22, 44, 40);
+        }
+        context.globalAlpha = 1;
+      }
     }
   }
 
   function drawPanel(title, lines, prompt) {
+    context.save();
+    context.globalAlpha = panelAlpha;
     const height = PANEL.top + lines.length * PANEL.line + PANEL.bottom;
     const x = (VIEW.width - PANEL.width) / 2;
     const y = (VIEW.height - height) / 2;
@@ -507,6 +779,7 @@ export function createRenderer(canvas) {
       text(lines[index], VIEW.width / 2, y + PANEL.top + index * PANEL.line, 20, PALETTE.muted, 'center');
     }
     text(prompt, VIEW.width / 2, y + height - 38, 22, PALETTE.ember, 'center');
+    context.restore();
   }
 
   const TITLE_LINES = [
@@ -516,15 +789,36 @@ export function createRenderer(canvas) {
     'Eat to stay alive. Survive as many days as you can.',
     'WASD move · Click or Space swings the axe · E gathers',
     '1 campfire · 2 palisade · 3 eat berry · 4 eat meat',
+    '5 spear · 6 torch · 7 trap · C cook · R repair',
     '',
   ];
-  const PAUSED_LINES = ['The forest waits for you.'];
+  const PAUSED_LINES = ['The forest waits for you.', 'R restart · T back to title · P resume'];
 
   /** Paint one frame: the world through the camera, then light, then the HUD or a panel. */
-  function draw(state, screen, best) {
+  function draw(state, screen, best, alpha, info) {
+    const a = alpha === undefined ? 1 : Math.max(0, Math.min(1, alpha));
+    const extra = info || {};
+    const lerp = (prev, now) => prev + (now - prev) * a;
     const player = state.player;
-    camera.x = Math.min(WORLD.width - VIEW.width, Math.max(0, player.x - VIEW.width / 2));
-    camera.y = Math.min(WORLD.height - VIEW.height, Math.max(0, player.y - VIEW.height / 2));
+    const ipx = lerp(player.px === undefined ? player.x : player.px, player.x);
+    const ipy = lerp(player.py === undefined ? player.y : player.py, player.y);
+    // Camera shake decays a little every frame.
+    trauma *= 0.88;
+    if (trauma < 0.001) trauma = 0;
+    const shakeX = (Math.random() * 2 - 1) * trauma * trauma * 16;
+    const shakeY = (Math.random() * 2 - 1) * trauma * trauma * 16;
+    camera.x = Math.min(WORLD.width - VIEW.width, Math.max(0, ipx - VIEW.width / 2)) + shakeX;
+    camera.y = Math.min(WORLD.height - VIEW.height, Math.max(0, ipy - VIEW.height / 2)) + shakeY;
+    if (screen !== lastScreen) {
+      lastScreen = screen;
+      panelAlpha = 0;
+    }
+    if (screen === SCREEN_TITLE || screen === SCREEN_PAUSED || screen === SCREEN_OVER) {
+      panelAlpha = Math.min(1, panelAlpha + 0.06);
+    } else {
+      panelAlpha = 1;
+    }
+    if (popTimer > 0) popTimer = Math.max(0, popTimer - 0.05);
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.fillStyle = PALETTE.backdrop;
     context.fillRect(0, 0, canvas.width, canvas.height);
@@ -534,40 +828,64 @@ export function createRenderer(canvas) {
     const drawables = [];
     for (const resource of state.resources) drawables.push({ y: resource.y, kind: 'resource', value: resource });
     for (const building of state.buildings) drawables.push({ y: building.y, kind: 'building', value: building });
-    for (const wolf of state.wolves) drawables.push({ y: wolf.y, kind: 'wolf', value: wolf });
+    for (const wolf of state.wolves) {
+      drawables.push({ y: lerp(wolf.py === undefined ? wolf.y : wolf.py, wolf.y), kind: 'wolf', value: wolf });
+    }
     drawables.sort((a, b) => a.y - b.y);
     for (const item of drawables) {
       if (item.kind === 'resource') {
-        if (item.value.kind === 'tree') drawTree(item.value, time);
+        if (item.value.kind === 'tree') drawTree(item.value, time, state.rain);
         else if (item.value.kind === 'rock') drawRock(item.value);
         else drawBush(item.value);
       } else if (item.kind === 'building') {
         if (item.value.kind === 'fire') drawFire(item.value, time);
+        else if (item.value.kind === 'trap') drawTrap(item.value);
         else drawWall(item.value);
-      } else drawWolf(item.value, time);
+      } else {
+        const wolf = item.value;
+        drawWolf(wolf, time, lerp(wolf.px === undefined ? wolf.x : wolf.px, wolf.x), lerp(wolf.py === undefined ? wolf.y : wolf.py, wolf.y));
+      }
     }
-    drawPlayer(player, time);
+    drawPlayer(player, time, ipx, ipy);
     drawParticles(state);
-    drawLighting(state);
+    drawLighting(state, time);
+    drawWolfEyes(state);
     drawRainAndFireflies(state);
+    // A brief golden wash when dawn breaks, and any impact flash.
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    if (dawnTimer > 0) {
+      context.fillStyle = `rgba(255, 190, 90, ${dawnTimer * 0.22})`;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      dawnTimer = Math.max(0, dawnTimer - 1 / 90);
+    }
+    if (flashLife > 0 && flashColor !== null) {
+      context.globalAlpha = (flashLife / 0.3) * 0.25;
+      context.fillStyle = flashColor;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.globalAlpha = 1;
+      flashLife = Math.max(0, flashLife - 1 / 60);
+    }
     // The HUD and panels live in the 1280x800 view, scaled to the window
     // like the field — never in raw canvas pixels, which change with the
     // window's shape.
     context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
     if (screen === SCREEN_TITLE) {
-      TITLE_LINES[6] = `Best score ${best}`;
+      TITLE_LINES[7] = `Best score ${best}`;
       drawPanel('EMBERWOOD', TITLE_LINES, 'Press Space or click to begin');
       return;
     }
-    drawHud(state, best);
+    drawHud(state, best, extra);
     if (screen === SCREEN_PAUSED) drawPanel('Paused', PAUSED_LINES, 'Press P to resume');
     else if (screen === SCREEN_OVER) {
+      const days = state.day - 1;
       const lines = [
         state.overReason,
-        `You survived ${state.day - 1} ${state.day - 1 === 1 ? 'day' : 'days'} in the emberwood.`,
-        `Score ${state.score}`,
-        `Best ${best}`,
+        `You survived ${days} ${days === 1 ? 'day' : 'days'} in the emberwood.`,
+        `${days} ${days === 1 ? 'day' : 'days'} · ${state.stats.wolvesDown} wolves · ${state.stats.crafted} built · ${state.stats.gathered} gathered`,
+        `Score ${state.score}   ·   Best ${best}`,
       ];
+      if (extra.newBest) lines.push('New best!');
+      lines.push(`Best run: ${extra.bestDays || 0} days · ${extra.bestWolves || 0} wolves   ·   Seed ${extra.seed === undefined ? '' : extra.seed}`);
       drawPanel('The fire went out', lines, 'Press Space or click to try again');
     }
   }
@@ -579,5 +897,15 @@ export function createRenderer(canvas) {
 
   resize();
   window.addEventListener('resize', resize);
-  return { draw, cameraBox };
+  return {
+    draw, cameraBox,
+    /** A jolt to the camera; the trauma decays on its own. */
+    shake(amount) { trauma = Math.max(trauma, amount); },
+    /** A short full-screen colour wash, e.g. flash('red'). */
+    flash(color) { flashColor = color; flashLife = 0.3; },
+    /** A small pulse on the score. */
+    pop() { popTimer = 1; },
+    /** A brief golden wash for dawn. */
+    dawnWash() { dawnTimer = 1; },
+  };
 }

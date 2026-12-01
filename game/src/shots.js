@@ -25,25 +25,37 @@ export function stageShot(name, world) {
   if (name === 'play') {
     world.setTime(1, 66);
     world.setPlayer(1150, 900, 82, 61);
-    world.setInventory(9, 5, 2, 2);
+    world.setWeapon('spear');
+    world.setTorch(60);
+    world.setInventory(9, 5, 2, 2, 1);
     world.addFire(1080, 960, 65);
     world.addWall(1200, 830);
+    world.addTrap(1130, 1010);
     world.addWolf(1500, 780, 'hunt');
     world.addWolf(820, 1100, 'circle');
     settle(world, SETTLE_STEPS);
+    world.addFloat(1130, 980, '+1 wood', '#d8a24a');
     return { screen: SCREEN_PLAY, best: 0 };
   }
   if (name === 'night') {
+    // The night shot: a roaring campfire, walls and a trap, an Alpha wolf
+    // and two more at the edge of the light, fireflies, floating feedback.
     world.setTime(2, 96);
+    world.updateScore();
     world.setPlayer(1200, 800, 64, 38);
-    world.setInventory(4, 2, 1, 3);
-    world.addFire(1260, 860, 55);
+    world.setTorch(50);
+    world.setInventory(4, 2, 1, 3, 1);
+    world.addFire(1260, 860, 95);
     world.addWall(1150, 740);
     world.addWall(1330, 720);
+    world.addTrap(1210, 950);
     world.addWolf(1000, 650, 'circle');
     world.addWolf(1450, 620, 'circle');
     world.addWolf(1380, 1020, 'hunt');
+    world.addWolf(1180, 580, 'telegraph', true);
     settle(world, SETTLE_STEPS);
+    world.addFloat(1000, 620, '+10 wolf', '#ffd23c');
+    world.addFloat(1450, 590, '+2 meat', '#ff9a3c');
     return { screen: SCREEN_PLAY, best: 140 };
   }
   if (name === 'end') {
@@ -62,10 +74,13 @@ export function stageShot(name, world) {
   // The cover: a bright morning, everything the game is in one frame.
   world.setTime(1, 16);
   world.setPlayer(1200, 800, 96, 84);
-  world.setInventory(6, 4, 3, 1);
+  world.setWeapon('spear');
+  world.setTorch(80);
+  world.setInventory(6, 4, 3, 1, 1);
   world.addFire(1290, 845, 80);
   world.addWall(1120, 720);
   world.addWall(1370, 745);
+  world.addTrap(1240, 920);
   world.addWolf(1620, 640, 'circle');
   settle(world, SETTLE_STEPS);
   return { screen: SCREEN_PLAY, best: 0 };
