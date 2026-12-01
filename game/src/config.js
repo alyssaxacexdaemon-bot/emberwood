@@ -1,10 +1,11 @@
 // Emberwood — every tuning number and colour in one place.
 // The world is bigger than the screen: a camera follows the keeper, so the
 // danger is always just out of view until it arrives. The playfield the
-// renderer shows is a fixed 1280x720 logical view, scaled to the window.
+// renderer shows is a fixed 1280x800 logical view, scaled to the window.
+// The view matches the 1280x800 screenshots, so no letterbox bars appear.
 
 export const WORLD = { width: 2400, height: 1600 };
-export const VIEW = { width: 1280, height: 720 };
+export const VIEW = { width: 1280, height: 800 };
 
 /** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
 export const STEP = 1 / 60;
@@ -16,7 +17,7 @@ export const NIGHT_START = 82;
 export const NIGHT_END = 112;
 
 export const PLAYER = {
-  radius: 16,
+  radius: 24,
   speed: 265,
   hp: 100,
   hunger: 100,
@@ -49,9 +50,9 @@ export const WOLF = {
 };
 
 export const RESOURCE = {
-  tree: { hp: 3, count: 46, radius: 22 },
-  rock: { hp: 3, count: 22, radius: 20 },
-  bush: { hp: 2, count: 18, radius: 18 },
+  tree: { hp: 3, count: 80, radius: 22 },
+  rock: { hp: 3, count: 30, radius: 20 },
+  bush: { hp: 2, count: 26, radius: 18 },
   /** New growth each dawn, while the field is below its counts. */
   dawnGrowth: { tree: 6, rock: 3, bush: 3 },
 };

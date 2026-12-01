@@ -105,12 +105,12 @@ export function createRenderer(canvas) {
     context.fillRect(resource.x + 2, resource.y - 6, 3, 26);
     context.fillStyle = PALETTE.canopy;
     context.beginPath();
-    context.arc(resource.x + sway, resource.y - 22, 26, 0, Math.PI * 2);
+    context.arc(resource.x + sway, resource.y - 22, 28, 0, Math.PI * 2);
     context.fill();
     context.fillStyle = PALETTE.canopyLight;
     context.beginPath();
-    context.arc(resource.x - 10 + sway, resource.y - 30, 16, 0, Math.PI * 2);
-    context.arc(resource.x + 11 + sway, resource.y - 28, 14, 0, Math.PI * 2);
+    context.arc(resource.x - 10 + sway, resource.y - 30, 17, 0, Math.PI * 2);
+    context.arc(resource.x + 11 + sway, resource.y - 28, 15, 0, Math.PI * 2);
     context.fill();
     // Embers glow in the canopy: this is the emberwood.
     for (let i = 0; i < 3; i += 1) {
@@ -266,32 +266,35 @@ export function createRenderer(canvas) {
 
   function drawPlayer(player, time) {
     const blink = player.invulnerable > 0 && Math.floor(player.invulnerable * 10) % 2 === 0;
+    // Every part of the keeper scales with the collision radius, so the
+    // drawn character always matches the body the rules use.
+    const s = player.radius / 16;
     context.fillStyle = 'rgba(0,0,0,0.3)';
     context.beginPath();
-    context.ellipse(player.x, player.y + 14, 15, 5, 0, 0, Math.PI * 2);
+    context.ellipse(player.x, player.y + 14 * s, 15 * s, 5 * s, 0, 0, Math.PI * 2);
     context.fill();
     if (blink) return;
     const bob = player.moving ? Math.sin(time * 12) * 2 : 0;
     // Cloak: a warm amber body with a hood.
     context.fillStyle = PALETTE.player;
     context.beginPath();
-    context.arc(player.x, player.y + bob, 15, 0, Math.PI * 2);
+    context.arc(player.x, player.y + bob, 15 * s, 0, Math.PI * 2);
     context.fill();
     context.fillStyle = PALETTE.playerDark;
     context.beginPath();
-    context.arc(player.x, player.y - 4 + bob, 9, 0, Math.PI * 2);
+    context.arc(player.x, player.y - 4 * s + bob, 9 * s, 0, Math.PI * 2);
     context.fill();
     context.fillStyle = '#e8b98a';
     context.beginPath();
-    context.arc(player.x + Math.cos(player.facing) * 4, player.y - 4 + bob + Math.sin(player.facing) * 4, 4.5, 0, Math.PI * 2);
+    context.arc(player.x + Math.cos(player.facing) * 4 * s, player.y - 4 * s + bob + Math.sin(player.facing) * 4 * s, 4.5 * s, 0, Math.PI * 2);
     context.fill();
     // The axe, carried at the facing angle; it sweeps wide while swinging.
     const swingArc = player.swing > 0 ? (0.28 - player.swing) / 0.28 : 0;
     const axeAngle = player.facing + (player.swing > 0 ? -1.1 + swingArc * 2.2 : 0.5);
-    const handX = player.x + Math.cos(player.facing) * 14;
-    const handY = player.y + bob + Math.sin(player.facing) * 14;
-    const headX = handX + Math.cos(axeAngle) * 22;
-    const headY = handY + Math.sin(axeAngle) * 22;
+    const handX = player.x + Math.cos(player.facing) * 14 * s;
+    const handY = player.y + bob + Math.sin(player.facing) * 14 * s;
+    const headX = handX + Math.cos(axeAngle) * 22 * s;
+    const headY = handY + Math.sin(axeAngle) * 22 * s;
     context.strokeStyle = '#7a5a34';
     context.lineWidth = 3;
     context.beginPath();
@@ -300,7 +303,7 @@ export function createRenderer(canvas) {
     context.stroke();
     context.fillStyle = PALETTE.axe;
     context.beginPath();
-    context.arc(headX, headY, 6, 0, Math.PI * 2);
+    context.arc(headX, headY, 6 * s, 0, Math.PI * 2);
     context.fill();
   }
 
@@ -547,7 +550,7 @@ export function createRenderer(canvas) {
     drawParticles(state);
     drawLighting(state);
     drawRainAndFireflies(state);
-    // The HUD and panels live in the 1280x720 view, scaled to the window
+    // The HUD and panels live in the 1280x800 view, scaled to the window
     // like the field — never in raw canvas pixels, which change with the
     // window's shape.
     context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
